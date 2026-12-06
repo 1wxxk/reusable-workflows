@@ -250,7 +250,7 @@ Cloudflare Pages는 npm 기반 프로젝트의 `dist`, `out`, `build` 중 하나
 
 ## CI vNext (review candidate)
 
-- The five stack fixtures in `tests/fixtures` exercise the real reusable CI on PR and main. The regression gate requires all matrix jobs to succeed, including the Python coverage gate and Gradle integrationTest.
+- The five stack fixtures in `fixtures` exercise the real reusable CI on PR and main. The regression gate requires all matrix jobs to succeed, including the Python coverage gate and Gradle integrationTest.
 - `working-directory` defaults to the repository root. Node and Java dependency caches use the selected project directory. Existing artifact names are unchanged.
 - `project-quality.yml` is opt-in: provide `ci/performance.sh` (k6), `ci/api-contract.sh` (OpenAPI/Schemathesis or equivalent), or `ci/accessibility.sh` (Playwright/axe-core). Select at least one check; missing or failing scripts fail CI. Use locked project-owned dependencies, local test services, and thresholds; never run load tests against production by default. The workflow orchestrates tests, not tool installation or test generation.
 - `publish-image.yml` and `publish-image-attested.yml` accept optional `scan-image: true` (default false). The candidate uses an OCI layout, checksum-pinned Trivy, and skopeo to copy the same manifest with preserved digests. HIGH/CRITICAL findings or digest mismatch fail. Enable only after testing with a disposable registry; no publication is performed by the regression workflow. ARM64 requires a separately verified build strategy.

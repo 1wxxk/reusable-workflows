@@ -18,7 +18,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       stack: ${{ matrix.stack }}
-      working-directory: tests/fixtures/${{ matrix.stack }}
+      working-directory: fixtures/${{ matrix.stack }}
       gradle-integration: ${{ matrix.stack == 'gradle' }}
       coverage-min: ${{ matrix.stack == 'python' && 70 || 0 }}
   gate:
