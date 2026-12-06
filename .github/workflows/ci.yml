@@ -17,6 +17,10 @@ on:
       gradle-integration:
         default: false
         type: boolean
+      working-directory:
+        description: Relative project directory (default repository root)
+        default: "."
+        type: string
       coverage-min:
         description: Minimum line coverage percent; 0 disables
         default: 0
@@ -27,6 +31,9 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
     steps:
       - name: Audit runner network and activity
         if: github.event.repository.private == false
@@ -36,11 +43,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Validate stack
+      - name: Validate stack and project directory
+        working-directory: ${{ github.workspace }}
         env:
           STACK: ${{ inputs.stack }}
+          PROJECT_DIR: ${{ inputs.working-directory }}
           COVERAGE_MIN: ${{ inputs.coverage-min }}
         run: |
+          set -euo pipefail
+          [[ "$PROJECT_DIR" == "." || "$PROJECT_DIR" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)*$ ]]
+          [[ -d "$PROJECT_DIR" ]]
+          resolved="$(realpath "$PROJECT_DIR")"
+          [[ "$resolved" == "$GITHUB_WORKSPACE" || "$resolved" == "$GITHUB_WORKSPACE/"* ]]
           if ! [[ "$COVERAGE_MIN" =~ ^[0-9]+$ ]] || (( COVERAGE_MIN > 100 )); then exit 1; fi
           case "$STACK" in
             node|gradle|maven|rust|python) ;;
@@ -51,6 +65,7 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
           cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
       - name: Node build and tests
         if: inputs.stack == 'node'
         run: |
@@ -63,6 +78,12 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
+          cache: ${{ inputs.stack }}
+          cache-dependency-path: |
+            ${{ inputs.working-directory }}/**/${{ inputs.stack == 'gradle' && '*.gradle*' || 'pom.xml' }}
+            ${{ inputs.working-directory }}/**/gradle-wrapper.properties
+            ${{ inputs.working-directory }}/**/gradle.lockfile
+            ${{ inputs.working-directory }}/**/libs.versions.toml
       - name: Gradle build and tests
         if: inputs.stack == 'gradle'
         run: bash ./gradlew build --no-daemon
@@ -165,10 +186,10 @@ jobs:
         with:
           name: coverage-report
           path: |
-            coverage/lcov.info
-            coverage.xml
-            coverage.lcov
-            build/reports/jacoco/test/jacocoTestReport.xml
-            target/site/jacoco/jacoco.xml
+            ${{ inputs.working-directory }}/coverage/lcov.info
+            ${{ inputs.working-directory }}/coverage.xml
+            ${{ inputs.working-directory }}/coverage.lcov
+            ${{ inputs.working-directory }}/build/reports/jacoco/test/jacocoTestReport.xml
+            ${{ inputs.working-directory }}/target/site/jacoco/jacoco.xml
           retention-days: 7
           if-no-files-found: error

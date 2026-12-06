@@ -1,6 +1,15 @@
 name: Publish container image
 on:
   workflow_call:
+    inputs:
+      scan-image:
+        description: Build once, scan local OCI layout, then preserve its digest on publication
+        type: boolean
+        default: false
+      platform:
+        description: Single runtime platform for the OCI scan
+        type: string
+        default: linux/amd64
     outputs:
       digest:
         value: ${{ jobs.image.outputs.digest }}
@@ -19,7 +28,7 @@ jobs:
     timeout-minutes: 30
     environment: production
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.publish-scanned.outputs.digest || steps.build.outputs.digest }}
       image-name: ${{ steps.image.outputs.name }}
     steps:
       - name: Audit runner network and activity
@@ -40,13 +49,15 @@ jobs:
         run: |
           echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - if: inputs.scan-image == false
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - id: build
+        if: inputs.scan-image == false
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -54,3 +65,57 @@ jobs:
           sbom: true
           provenance: mode=min
           tags: ${{ steps.image.outputs.tag }}
+
+      - name: Validate scan platform
+        if: inputs.scan-image
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          [[ "$PLATFORM" == linux/amd64 ]]
+      - name: Build local OCI artifact
+        if: inputs.scan-image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ inputs.platform }}
+          outputs: type=oci,dest=${{ runner.temp }}/image-oci,tar=false
+          sbom: true
+          provenance: mode=min
+          tags: ${{ steps.image.outputs.tag }}
+      - name: Scan OCI artifact before publication
+        if: inputs.scan-image
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" image --input "$RUNNER_TEMP/image-oci" --platform "$PLATFORM" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/image-scan.json"
+      - name: Keep image scan report
+        if: always() && inputs.scan-image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-security-report
+          path: ${{ runner.temp }}/image-scan.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Copy scanned OCI image without changing digests
+        if: inputs.scan-image
+        id: publish-scanned
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || { echo "skopeo required on runner"; exit 1; }
+          src="oci:$RUNNER_TEMP/image-oci"
+          expected="$(skopeo inspect --raw "$src" | sha256sum | cut -d' ' -f1)"
+          auth="$(mktemp)"
+          trap 'rm -f "$auth"' EXIT
+          printf '{}' > "$auth"
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          skopeo copy --all --preserve-digests --dest-authfile "$auth" "$src" "docker://$TAG"
+          actual="$(skopeo inspect --authfile "$auth" --raw "docker://$TAG" | sha256sum | cut -d' ' -f1)"
+          [[ "$expected" == "$actual" ]]
+          echo "digest=sha256:$actual" >> "$GITHUB_OUTPUT"

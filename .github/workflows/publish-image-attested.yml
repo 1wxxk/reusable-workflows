@@ -1,6 +1,13 @@
 name: Publish and attest container image
 on:
   workflow_call:
+    inputs:
+      scan-image:
+        type: boolean
+        default: false
+      platform:
+        type: string
+        default: linux/amd64
 permissions: {}
 jobs:
   eligibility:
@@ -23,6 +30,9 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/publish-image.yml
+    with:
+      scan-image: ${{ inputs.scan-image }}
+      platform: ${{ inputs.platform }}
   attest:
     needs: publish
     runs-on: ubuntu-latest

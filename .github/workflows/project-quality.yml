@@ -1,0 +1,53 @@
+name: Optional project quality
+on:
+  workflow_call:
+    inputs:
+      performance:
+        default: false
+        type: boolean
+      api-contract:
+        default: false
+        type: boolean
+      accessibility:
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Audit runner network and activity
+        if: github.event.repository.private == false
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require selected project scripts
+        env:
+          PERF: ${{ inputs.performance }}
+          CONTRACT: ${{ inputs.api-contract }}
+          A11Y: ${{ inputs.accessibility }}
+        run: |
+          set -euo pipefail
+          [[ "$PERF" == true || "$CONTRACT" == true || "$A11Y" == true ]]
+          for item in "performance:$PERF" "api-contract:$CONTRACT" "accessibility:$A11Y"; do
+            name="${item%:*}"
+            if [[ "${item#*:}" == true ]]; then
+              test -s "ci/$name.sh"
+              test ! -L "ci/$name.sh"
+              bash -n "ci/$name.sh"
+            fi
+          done
+      - name: k6 performance (project-owned test)
+        if: inputs.performance
+        run: bash ci/performance.sh
+      - name: API contract (project-owned test)
+        if: inputs.api-contract
+        run: bash ci/api-contract.sh
+      - name: axe-core accessibility (project-owned test)
+        if: inputs.accessibility
+        run: bash ci/accessibility.sh

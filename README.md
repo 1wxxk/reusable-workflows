@@ -247,3 +247,13 @@ Cloudflare Pages는 npm 기반 프로젝트의 `dist`, `out`, `build` 중 하나
 ---
 
 워크플로 변경 이력은 [Releases](https://github.com/1wxxk/reusable-workflows/releases)에서, 실제 실행 결과는 [Actions](https://github.com/1wxxk/reusable-workflows/actions)에서 확인할 수 있습니다.
+
+## CI vNext (review candidate)
+
+- The five stack fixtures in `tests/fixtures` exercise the real reusable CI on PR and main. The regression gate requires all matrix jobs to succeed, including the Python coverage gate and Gradle integrationTest.
+- `working-directory` defaults to the repository root. Node and Java dependency caches use the selected project directory. Existing artifact names are unchanged.
+- `project-quality.yml` is opt-in: provide `ci/performance.sh` (k6), `ci/api-contract.sh` (OpenAPI/Schemathesis or equivalent), or `ci/accessibility.sh` (Playwright/axe-core). Select at least one check; missing or failing scripts fail CI. Use locked project-owned dependencies, local test services, and thresholds; never run load tests against production by default. The workflow orchestrates tests, not tool installation or test generation.
+- `publish-image.yml` and `publish-image-attested.yml` accept optional `scan-image: true` (default false). The candidate uses an OCI layout, checksum-pinned Trivy, and skopeo to copy the same manifest with preserved digests. HIGH/CRITICAL findings or digest mismatch fail. Enable only after testing with a disposable registry; no publication is performed by the regression workflow. ARM64 requires a separately verified build strategy.
+- Group minor/patch Actions version updates; keep major upgrades separate. Dependabot updates SHA-pinned reusable references when versioned releases are available; review the PR rather than enabling auto-merge.
+- For a managed caller, keep required jobs unconditional; add an always-running aggregate gate that requires every selected job to report success. Update existing rulesets only after verifying the new gate on the default branch.
+- Gradle fixture wrapper was checked against the official 9.8.2 wrapper SHA-256; distribution checksum is also configured. These tiny fixtures are not application production templates.
