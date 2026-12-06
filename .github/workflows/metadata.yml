@@ -34,7 +34,7 @@ jobs:
               if(m) { if(managed.has(m[1])) throw Error('Duplicate managed key'); managed.set(m[1],x); }
             }
             if (context.eventName==='workflow_dispatch') {
-              if(context.ref !== 'refs/heads/'+context.payload.repository.default_branch || context.actor.toLowerCase()!==owner.toLowerCase()) throw Error('Only owner on default branch may change language');
+              if(context.ref !== 'refs/heads/'+context.payload.repository.default_branch || (context.actor.toLowerCase()!==owner.toLowerCase() || (process.env.GITHUB_TRIGGERING_ACTOR||context.actor).toLowerCase()!==owner.toLowerCase())) throw Error('Only owner on default branch may change language');
               const lang=process.env.LANG_CHOICE;
               if(!['ko','en'].includes(lang)) throw Error('Invalid language');
               const changes=[];
@@ -57,8 +57,8 @@ jobs:
             if(context.eventName==='pull_request' && (item.head.repo?.full_name!==owner+'/'+repo || item.user.login==='dependabot[bot]')) return;
             const number=item.number;
             const live=(await github.rest.issues.get({owner,repo,issue_number:number})).data;
-            const current=new Set(live.labels.map(x=>typeof x==='string'?x:x.name));
-            const groupHas=g=>rows.some(([k,en,ko,c,group])=>group===g&&managed.has(k)&&current.has(managed.get(k).name));
+            const current=new Set(live.labels.map(x=>typeof x==='string'?x:x.id));
+            const groupHas=g=>rows.some(([k,en,ko,c,group])=>group===g&&managed.has(k)&&current.has(managed.get(k).id));
             const desired=new Set();
             const title=(live.title||'').toLowerCase();
             const match=title.match(/^\[(bug|feature|task|refactor|docs|test)\]\s*|^(feat|fix|docs|test|refactor|chore|build|ci|perf|style|revert)(?:\([^)]*\))?!?:/);
@@ -82,8 +82,11 @@ jobs:
                 if(/(^|\/)(security|auth)\//.test(p)) desired.add('security');
               }
             }
-            const add=[...desired].filter(k=>managed.has(k)).map(k=>managed.get(k).name).filter(n=>!current.has(n));
-            if(add.length) await github.rest.issues.addLabels({owner,repo,issue_number:number,labels:add});
+            const add=[...desired].filter(k=>managed.has(k)).map(k=>managed.get(k)).filter(x=>!live.labels.some(y=>y.id===x.id));
+            if(add.length) await github.graphql(
+              'mutation($item:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$item,labelIds:$labels}){clientMutationId}}',
+              {item:live.node_id,labels:add.map(x=>x.node_id)}
+            );
             if(context.eventName==='issues' && process.env.ASSIGN_OWNER==='true' && !live.assignees.length && live.user.login.toLowerCase()===owner.toLowerCase())
               await github.rest.issues.addAssignees({owner,repo,issue_number:number,assignees:[owner]});
             core.info('Added '+add.length+' labels; existing metadata preserved.');
