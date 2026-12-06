@@ -6,14 +6,15 @@ on:
         value: ${{ jobs.image.outputs.digest }}
       image-name:
         value: ${{ jobs.image.outputs.image-name }}
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 concurrency:
   group: publish-image-${{ github.repository }}
   cancel-in-progress: false
 jobs:
   image:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -21,6 +22,11 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
       image-name: ${{ steps.image.outputs.name }}
     steps:
+      - name: Audit runner network and activity
+        if: github.event.repository.private == false
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
       - name: Check deployment ref
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

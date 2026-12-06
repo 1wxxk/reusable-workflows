@@ -15,3 +15,7 @@ jobs:
     uses: ./.github/workflows/workflow-quality.yml
   security:
     uses: ./.github/workflows/security.yml
+  dependency-review:
+    uses: ./.github/workflows/dependency-review.yml
+  license-audit:
+    uses: ./.github/workflows/license-audit.yml
