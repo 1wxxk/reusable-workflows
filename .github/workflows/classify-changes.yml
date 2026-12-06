@@ -1,0 +1,85 @@
+name: Classify CI changes
+on:
+  workflow_call:
+    inputs:
+      enabled:
+        type: boolean
+        default: true
+    outputs:
+      docs-only:
+        value: ${{ jobs.classify.outputs.docs-only }}
+permissions:
+  contents: read
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: inputs.enabled && (github.event_name == 'pull_request' || github.event_name == 'push')
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed paths (fail closed)
+        id: diff
+        env:
+          ENABLED: ${{ inputs.enabled }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+
+          def classify():
+              event = os.environ["GITHUB_EVENT_NAME"]
+              if os.environ["ENABLED"] != "true" or event not in ("pull_request", "push"):
+                  return False
+              base, head = os.environ["BASE"], os.environ["GITHUB_SHA"]
+              if not all(re.fullmatch(r"[0-9a-f]{40}", x) and x != "0"*40 for x in (base, head)):
+                  return False
+              if git("rev-parse", "HEAD").strip().decode() != head:
+                  return False
+              if event == "pull_request":
+                  if git("rev-parse", "HEAD^1").strip().decode() != base:
+                      return False
+              else:
+                  git("merge-base", "--is-ancestor", base, head)
+              entries = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", base, head).split(b"\0")
+              if not entries or entries.pop() != b"" or len(entries) % 2 or not entries:
+                  return False
+              for header, path in zip(entries[::2], entries[1::2]):
+                  fields = header.split()
+                  if len(fields) != 5 or not fields[0].startswith(b":"):
+                      return False
+                  old, new, status = fields[0][1:], fields[1], fields[4]
+                  if (old, new, status) not in (
+                      (b"000000", b"100644", b"A"),
+                      (b"100644", b"100644", b"M"),
+                      (b"100644", b"000000", b"D"),
+                  ):
+                      return False
+                  # Only ordinary documentation, never arbitrary markdown or agent instructions.
+                  name = path.decode("utf-8")
+                  if name in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "LICENSE.md"):
+                      continue
+                  if not re.fullmatch(r"docs/(?:[\w-]+/)*[\w-]+\.md", name):
+                      return False
+                  if any(part.lower() in ("agents", "claude", "gemini", "instructions", "prompts", "skills", "rules", "config", "settings", "policy", "policies") for part in re.split(r"[/_.-]", name)):
+                      return False
+              return True
+
+          try:
+              docs_only = classify()
+          except (subprocess.SubprocessError, OSError, UnicodeError, ValueError):
+              docs_only = False
+          result = str(docs_only).lower()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("docs-only=" + result + "\n")
+          print("Documentation-only:", result)
+          PY

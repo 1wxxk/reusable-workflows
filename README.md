@@ -257,3 +257,8 @@ Cloudflare Pages는 npm 기반 프로젝트의 `dist`, `out`, `build` 중 하나
 - Group minor/patch Actions version updates; keep major upgrades separate. Dependabot updates SHA-pinned reusable references when versioned releases are available; review the PR rather than enabling auto-merge.
 - For a managed caller, keep required jobs unconditional; add an always-running aggregate gate that requires every selected job to report success. Update existing rulesets only after verifying the new gate on the default branch.
 - Gradle fixture wrapper was checked against the official 9.8.2 wrapper SHA-256; distribution checksum is also configured. These tiny fixtures are not application production templates.
+
+
+### Documentation-only CI
+
+The regression workflow always runs its classifier and final gate; the five-stack build matrix is skipped only for ordinary root documentation or allowlisted non-executable docs/*.md changes. Unknown diffs, code, configuration, agent instructions and workflow changes run the full build. Security, workflow-quality, dependency review and license checks remain enabled. Reusable CI callers can set skip-docs-only: true; deployment callers and documentation-driven products must leave it false. Require the always-running verify check and aggregate gate, not the conditional build job.

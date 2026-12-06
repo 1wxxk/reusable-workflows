@@ -21,6 +21,10 @@ on:
         description: Relative project directory (default repository root)
         default: "."
         type: string
+      skip-docs-only:
+        description: Skip builds for ordinary documentation-only changes; disable for docs-driven products
+        type: boolean
+        default: false
       coverage-min:
         description: Minimum line coverage percent; 0 disables
         default: 0
@@ -28,7 +32,13 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  changes:
+    uses: ./.github/workflows/classify-changes.yml
+    with:
+      enabled: ${{ inputs.skip-docs-only }}
+  build:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -193,3 +203,24 @@ jobs:
             ${{ inputs.working-directory }}/target/site/jacoco/jacoco.xml
           retention-days: 7
           if-no-files-found: error
+
+  verify:
+    name: verify
+    if: always()
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Require build or proven documentation-only skip
+        env:
+          CLASSIFY: ${{ needs.changes.result }}
+          DOCS: ${{ needs.changes.outputs.docs-only }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          set -euo pipefail
+          test "$CLASSIFY" = success
+          case "$DOCS:$BUILD" in
+            true:skipped|false:success) ;;
+            *) echo "Unexpected classification/build result"; exit 1 ;;
+          esac

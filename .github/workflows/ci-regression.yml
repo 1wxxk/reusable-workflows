@@ -10,7 +10,11 @@ concurrency:
   group: regression-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  changes:
+    uses: ./.github/workflows/classify-changes.yml
   fixtures:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -21,15 +25,34 @@ jobs:
       working-directory: fixtures/${{ matrix.stack }}
       gradle-integration: ${{ matrix.stack == 'gradle' }}
       coverage-min: ${{ matrix.stack == 'python' && 70 || 0 }}
+  classifier-tests:
+    needs: changes
+    if: needs.changes.outputs.docs-only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 fixtures/test_change_classifier.py
   gate:
     name: Reusable CI regression gate
     if: always()
-    needs: [fixtures]
+    needs: [changes, fixtures, classifier-tests]
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 2
     steps:
-      - name: Require every stack to succeed
+      - name: Require all stacks or proven documentation-only skip
         env:
+          CLASSIFY: ${{ needs.changes.result }}
+          DOCS: ${{ needs.changes.outputs.docs-only }}
           RESULT: ${{ needs.fixtures.result }}
-        run: test "$RESULT" = success
+          TESTS: ${{ needs.classifier-tests.result }}
+        run: |
+          set -euo pipefail
+          test "$CLASSIFY" = success
+          case "$DOCS:$RESULT:$TESTS" in
+            true:skipped:skipped|false:success:success) ;;
+            *) echo "Unexpected classification/regression result"; exit 1 ;;
+          esac
