@@ -1,18 +1,32 @@
 name: Publish container image
 on:
   workflow_call:
-permissions:
-  contents: read
-  packages: write
+    outputs:
+      digest:
+        value: ${{ jobs.image.outputs.digest }}
+      image-name:
+        value: ${{ jobs.image.outputs.image-name }}
+permissions: {}
 concurrency:
   group: publish-image-${{ github.repository }}
   cancel-in-progress: false
 jobs:
   image:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image-name: ${{ steps.image.outputs.name }}
     steps:
+      - name: Audit runner network and activity
+        if: github.event.repository.private == false
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
       - name: Check deployment ref
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -23,14 +37,20 @@ jobs:
           persist-credentials: false
       - name: Image reference
         id: image
-        run: echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
+          sbom: true
+          provenance: mode=min
           tags: ${{ steps.image.outputs.tag }}

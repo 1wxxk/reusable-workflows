@@ -1,0 +1,110 @@
+name: Issue and PR classification
+on:
+  workflow_call:
+    inputs:
+      issue-types:
+        type: string
+        required: false
+        default: '{"task":"Task","bug":"Bug","feature":"Feature"}'
+      backfill:
+        type: boolean
+        required: false
+        default: false
+permissions:
+  issues: write
+  pull-requests: write
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Classify issue or pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_TYPES: ${{ inputs.issue-types }}
+          BACKFILL: ${{ inputs.backfill }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          def api(path, method='GET', data=None):
+              args=['gh','api','-X',method,path]
+              if data is not None: args+=['--input','-']
+              p=subprocess.run(args,input=json.dumps(data,ensure_ascii=False).encode() if data is not None else None,capture_output=True)
+              if p.returncode: raise RuntimeError(p.stderr.decode('utf-8','replace'))
+              return json.loads(p.stdout) if p.stdout else None
+          
+          KINDS={'feat':'기능 개발','fix':'버그 수정','docs':'문서 작성','refactor':'코드 개선','perf':'코드 개선','style':'코드 개선','test':'테스트','ci':'환경 설정','build':'환경 설정','chore':'환경 설정'}
+          TYPE_KEYS={'기능 개발':'feature','버그 수정':'bug'}
+          def classify(title,body='',paths=(),existing=()):
+              title=title.lower()
+              prefix=re.match(r'^(feat|fix|docs|refactor|perf|style|test|ci|build|chore)(?:\([^)]*\))?!?:',title)
+              category=re.search(r'(?m)^### 작업 유형\s*\n+\s*([^\n]+)',body)
+              allowed={'문서 작성','테스트','환경 설정','코드 개선','질문','도움 필요'}
+              kind=next((x for x in allowed if category and category.group(1).strip().startswith(x)),None)
+              if prefix: kind=KINDS[prefix[1]]
+              elif '[기능]' in title: kind='기능 개발'
+              elif '[버그]' in title: kind='버그 수정'
+              elif not kind and re.search(r'정책.*정리|운영 기준 정리',title): kind='문서 작성'
+              elif not kind:
+                  kind=next((x for x in ['문서 작성','테스트','환경 설정','코드 개선','기능 개발','버그 수정'] if x in existing),None)
+              if not kind:
+                  for k,pattern in [('버그 수정',r'버그|오류 수정|bug|fix\b'),('환경 설정',r'ci/cd|\bci\b|codeowners|공통 설정|워크플로|자동 검사|브랜치.*규칙|pr 작성 양식|이슈 연결'),('문서 작성',r'문서|정책|설계|발표.*표기|readme|가이드'),('테스트',r'테스트|검증|test\b'),('코드 개선',r'리팩토링|refactor'),('기능 개발',r'구현|신규 기능|기능 추가|feat\b')]:
+                      if re.search(pattern,title): kind=k; break
+              kind=kind or next((x for x in KINDS.values() if x in existing),None) or '일반 작업'
+              labels={kind}
+              patterns={'API':r'\bapi\b|엔드포인트|controller','데이터베이스':r'\bdb\b|데이터베이스|postgres|스키마|erd|flyway|migration','인증·인가':r'인증|인가|jwt|로그인|회원가입','외부 API':r'외부\s*api|공공데이터|데이터 수집|수집 api','청약 공고':r'공고','자격 분석':r'자격|적격|eligibility','개인화':r'개인화|맞춤형|선호도','보안':r'보안|security|취약점|secret|codeowners|권한|gitleaks|scorecard','CI/CD':r'ci/cd|\bci\b|워크플로|workflow|자동 검사|필수 검사|자동화|github actions','인프라':r'인프라|docker|배포|nginx|서버 환경|cloud','의존성':r'의존성|dependency|dependabot|deps\b','설계':r'설계|erd|아키텍처|api 계약','협업':r'\bpr\b|이슈|리뷰|브랜치|codeowners|협업'}
+              for label,pattern in patterns.items():
+                  if re.search(pattern,title): labels.add(label)
+              for p in paths:
+                  p=p.lower()
+                  if p.startswith('.github/workflows/'): labels.add('CI/CD')
+                  if p.startswith('.github/issue_template/') or p.endswith('pull_request_template.md') or p.endswith('codeowners'): labels.add('협업')
+                  if '/migration/' in p or p.endswith('.sql'): labels.add('데이터베이스')
+                  if '/security/' in p: labels.update(['보안','인증·인가'])
+              return kind,labels
+          
+          def selftest():
+              assert classify('feat: 청약 공고 API 구현')[0]=='기능 개발'
+              assert classify('fix: 자격 분석 오류')[0]=='버그 수정'
+              assert classify('[작업] 문서','### 작업 유형\n\n테스트\n')[0]=='테스트'
+              assert '보안' in classify('ci: CODEOWNERS 및 보안')[1]
+              assert 'CI/CD' in classify('chore: 설정',paths=['.github/workflows/a.yml'])[1]
+              assert classify('제목')[0]=='일반 작업'
+          def apply(repo,item,types):
+              n=item['number']
+              current=api(f'repos/{repo}/issues/{n}')
+              ispr='pull_request' in current
+              existing={x['name'] for x in current['labels']}
+              paths=[]
+              if ispr:
+                  for page in range(1,31):
+                      batch=api(f'repos/{repo}/pulls/{n}/files?per_page=100&page={page}')
+                      paths.extend(x['filename'] for x in batch)
+                      if len(batch)<100: break
+              kind,labels=classify(current['title'],current.get('body') or '',paths,existing)
+              available={x['name'] for x in api(f'repos/{repo}/labels?per_page=100')}
+              missing=labels-available
+              if missing: print(f'#{n}: unavailable labels {sorted(missing)}')
+              add=sorted((labels&available)-existing)
+              if add: api(f'repos/{repo}/issues/{n}/labels','POST',{'labels':add})
+              if not ispr and not current.get('type'):
+                  typ=types[TYPE_KEYS.get(kind,'task')]
+                  api(f'repos/{repo}/issues/{n}','PATCH',{'type':typ})
+              print(f'#{n}: {kind}; +{", ".join(add) or "-"}',flush=True)
+          def run(repo,types,all_items=False):
+              selftest()
+              if all_items:
+                  for page in range(1,1001):
+                      batch=api(f'repos/{repo}/issues?state=all&per_page=100&page={page}')
+                      for item in batch: apply(repo,item,types)
+                      if len(batch)<100: break
+              else:
+                  with open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8') as f: event=json.load(f)
+                  apply(repo,event.get('issue') or event['pull_request'],types)
+          if __name__=='__main__':
+              if hasattr(sys.stdout,'reconfigure'): sys.stdout.reconfigure(encoding='utf-8')
+              if '--selftest' in sys.argv: selftest(); print('6 classifier tests passed')
+              else: run(os.environ['GITHUB_REPOSITORY'],json.loads(os.environ['ISSUE_TYPES']),os.getenv('BACKFILL')=='true')
+          PY

@@ -17,6 +17,10 @@ on:
       gradle-integration:
         default: false
         type: boolean
+      coverage-min:
+        description: Minimum line coverage percent; 0 disables
+        default: 0
+        type: number
 permissions:
   contents: read
 jobs:
@@ -24,13 +28,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Audit runner network and activity
+        if: github.event.repository.private == false
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Validate stack
         env:
           STACK: ${{ inputs.stack }}
+          COVERAGE_MIN: ${{ inputs.coverage-min }}
         run: |
+          if ! [[ "$COVERAGE_MIN" =~ ^[0-9]+$ ]] || (( COVERAGE_MIN > 100 )); then exit 1; fi
           case "$STACK" in
             node|gradle|maven|rust|python) ;;
             *) echo "Unsupported stack"; exit 1 ;;
@@ -76,8 +87,88 @@ jobs:
           python-version: ${{ inputs.python-version }}
       - name: Python tests
         if: inputs.stack == 'python'
+        env:
+          COVERAGE_MIN: ${{ inputs.coverage-min }}
         run: |
           if [ -f requirements.txt ]; then python -m pip install -r requirements.txt; fi
           if [ -f pyproject.toml ] || [ -f setup.py ]; then python -m pip install .; fi
           python -m pip install pytest
-          python -m pytest
+          if (( COVERAGE_MIN > 0 )); then
+            python -m pip install 'pytest-cov==7.1.0'
+            python -m pytest --cov=. --cov-report=
+            python -m coverage xml --omit="test_*,*/test_*,tests/*,*/tests/*,*_test.py" -o coverage.xml
+          else
+            python -m pytest
+          fi
+      - name: Generate Node coverage
+        if: inputs.stack == 'node' && inputs.coverage-min > 0
+        run: npm run test:coverage
+      - name: Generate Gradle coverage
+        if: inputs.stack == 'gradle' && inputs.coverage-min > 0
+        run: bash ./gradlew jacocoTestReport --no-daemon
+      - name: Generate Rust coverage
+        if: inputs.stack == 'rust' && inputs.coverage-min > 0
+        run: |
+          rustup component add llvm-tools-preview
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llvm-cov.tgz" https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.3/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo "101c2f4e78b964ee777cec857550d8d55d317547d9b7cc9aaff2245bd2046e17  $RUNNER_TEMP/llvm-cov.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/llvm-cov.tgz" -C "$RUNNER_TEMP" cargo-llvm-cov
+          PATH="$RUNNER_TEMP:$PATH" cargo llvm-cov --locked --lcov --output-path coverage.lcov
+      - name: Enforce line coverage
+        if: inputs.coverage-min > 0
+        env:
+          STACK: ${{ inputs.stack }}
+          COVERAGE_MIN: ${{ inputs.coverage-min }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          stack = os.environ["STACK"]
+          minimum = int(os.environ["COVERAGE_MIN"])
+          path = pathlib.Path({
+              "node": "coverage/lcov.info",
+              "gradle": "build/reports/jacoco/test/jacocoTestReport.xml",
+              "maven": "target/site/jacoco/jacoco.xml",
+              "rust": "coverage.lcov",
+              "python": "coverage.xml",
+          }[stack])
+          if not path.is_file() or path.is_symlink():
+              raise SystemExit(f"Missing coverage report: {path}")
+          if stack in ("node", "rust"):
+              found = hit = 0
+              for line in path.read_text().splitlines():
+                  if line.startswith("LF:"):
+                      found += int(line[3:])
+                  elif line.startswith("LH:"):
+                      hit += int(line[3:])
+          elif stack == "python":
+              root = ET.parse(path).getroot()
+              found = int(root.attrib["lines-valid"])
+              hit = int(root.attrib["lines-covered"])
+          else:
+              root = ET.parse(path).getroot()
+              counter = root.find("./counter[@type='LINE']")
+              if counter is None:
+                  raise SystemExit("JaCoCo report has no aggregate LINE counter")
+              hit = int(counter.attrib["covered"])
+              found = hit + int(counter.attrib["missed"])
+          if not (0 <= hit <= found and found > 0):
+              raise SystemExit("Empty or invalid coverage report")
+          print(f"Line coverage: {100 * hit / found:.2f}% ({hit}/{found}); minimum {minimum}%")
+          if hit * 100 < minimum * found:
+              raise SystemExit("Coverage below policy threshold")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && inputs.coverage-min > 0
+        with:
+          name: coverage-report
+          path: |
+            coverage/lcov.info
+            coverage.xml
+            coverage.lcov
+            build/reports/jacoco/test/jacocoTestReport.xml
+            target/site/jacoco/jacoco.xml
+          retention-days: 7
+          if-no-files-found: error

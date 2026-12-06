@@ -1,0 +1,21 @@
+name: Validate shared workflows
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: validation-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  workflow-quality:
+    uses: ./.github/workflows/workflow-quality.yml
+  security:
+    uses: ./.github/workflows/security.yml
+  dependency-review:
+    uses: ./.github/workflows/dependency-review.yml
+  license-audit:
+    uses: ./.github/workflows/license-audit.yml

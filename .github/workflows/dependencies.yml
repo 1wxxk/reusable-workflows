@@ -1,0 +1,50 @@
+name: Dependency vulnerability scan
+on:
+  workflow_call:
+    inputs:
+      stack:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Audit runner network and activity
+        if: github.event.repository.private == false
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require supported dependency input
+        env:
+          STACK: ${{ inputs.stack }}
+        run: |
+          set -euo pipefail
+          case "$STACK" in
+            node) test -s package-lock.json ;;
+            gradle) test -s gradle.lockfile || find . \( -name 'gradle.lockfile' -o -name 'buildscript-gradle.lockfile' -o -path '*/gradle/dependency-locks/*.lockfile' \) -not -path '*/.git/*' -print -quit | grep -q . ;;
+            maven) test -s pom.xml ;;
+            rust) test -s Cargo.lock ;;
+            python) test -s requirements.txt || test -s uv.lock || test -s poetry.lock || test -s Pipfile.lock ;;
+            *) exit 1 ;;
+          esac
+      - name: Install checksum-pinned OSV-Scanner
+        run: |
+          curl --fail --silent --show-error --location --retry 3 -o "$RUNNER_TEMP/osv" https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  $RUNNER_TEMP/osv" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv"
+      - name: Scan dependencies (fail on vulnerabilities or scan failure)
+        run: |
+          "$RUNNER_TEMP/osv" scan source -r . --format json --output "$RUNNER_TEMP/osv-results.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: osv-results
+          path: ${{ runner.temp }}/osv-results.json
+          retention-days: 7
+          if-no-files-found: warn

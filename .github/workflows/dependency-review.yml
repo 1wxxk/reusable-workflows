@@ -1,0 +1,30 @@
+name: Dependency Review
+on:
+  workflow_call:
+    inputs:
+      deny-licenses:
+        type: string
+        default: ''
+permissions: {}
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Audit runner network and activity
+        if: github.event.repository.private == false
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - name: Review new dependencies
+        if: github.event_name == 'pull_request' && github.event.repository.private == false
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          license-check: true
+          deny-licenses: ${{ inputs.deny-licenses }}
+      - name: Explain non-PR execution
+        if: github.event_name != 'pull_request'
+        run: echo 'Dependency review runs on pull requests.'

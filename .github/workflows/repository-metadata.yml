@@ -1,0 +1,55 @@
+name: Repository metadata
+on:
+  issues:
+    types: [opened]
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      language:
+        description: 'Label language'
+        type: choice
+        required: true
+        options: [ko, en]
+permissions: {}
+jobs:
+  metadata:
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    uses: 1wxxk/reusable-workflows/.github/workflows/metadata.yml@05b6cf45015dfe50374b80e2a64bd594d031699e
+    with:
+      language: ${{ inputs.language || '' }}
+      assign-owner: true
+
+  dependabot-labels:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const prs=await github.paginate(github.rest.pulls.list,{owner,repo,state:'open',base:context.payload.repository.default_branch,per_page:100});
+            const all=await github.paginate(github.rest.issues.listLabelsForRepo,{owner,repo,per_page:100});
+            const ids=[];
+            for(const key of ['dependencies','ci','chore']) {
+              const found=all.filter(x=>(x.description||'').endsWith('[meta:'+key+']'));
+              if(found.length!==1) throw Error('Managed label missing or ambiguous: '+key);
+              ids.push(found[0].node_id);
+            }
+            for(const pr of prs) {
+              if(pr.user.login!=='dependabot[bot]' || pr.head.repo?.full_name!==owner+'/'+repo) continue;
+              const existing=new Set(pr.labels.map(x=>x.node_id));
+              const missing=ids.filter(x=>!existing.has(x));
+              if(missing.length) await github.graphql('mutation($item:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$item,labelIds:$labels}){clientMutationId}}',{item:pr.node_id,labels:missing});
+              core.info('Checked Dependabot PR #'+pr.number);
+            }
