@@ -1,0 +1,89 @@
+name: Bilingual repository metadata
+on:
+  workflow_call:
+    inputs:
+      language:
+        type: string
+        default: ''
+      assign-owner:
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          LANG_CHOICE: ${{ inputs.language }}
+          ASSIGN_OWNER: ${{ inputs.assign-owner }}
+        with:
+          script: |
+            const rows = [["bug","bug","\ubc84\uadf8","d73a4a","type"],["feature","feature","\uae30\ub2a5 \ucd94\uac00","1d76db","type"],["enhancement","enhancement","\uac1c\uc120","a2eeef","type"],["refactor","refactor","\ub9ac\ud329\ud130\ub9c1","8250df","type"],["docs","documentation","\ubb38\uc11c","0075ca","type"],["test","test","\ud14c\uc2a4\ud2b8","bfd4f2","type"],["chore","chore","\uc720\uc9c0\ubcf4\uc218","d4c5f9","type"],["backend","backend","\ubc31\uc5d4\ub4dc","1565c0","area"],["frontend","frontend","\ud504\ub860\ud2b8\uc5d4\ub4dc","0e8a16","area"],["database","database","\ub370\uc774\ud130\ubca0\uc774\uc2a4","5319e7","area"],["infra","infra","\uc778\ud504\ub77c","fbca04","area"],["ci","ci/cd","CI/CD","c5def5","area"],["security","security","\ubcf4\uc548","b60205","area"],["p0","P0: critical","P0: \uae34\uae09","b60205","priority"],["p1","P1: high","P1: \ub192\uc74c","d93f0b","priority"],["p2","P2: medium","P2: \ubcf4\ud1b5","fbca04","priority"],["p3","P3: low","P3: \ub0ae\uc74c","0e8a16","priority"],["dependencies","dependencies","\uc758\uc874\uc131","0366d6","trait"],["breaking","breaking-change","\ud638\ud658\uc131 \ubcc0\uacbd","d73a4a","trait"],["performance","performance","\uc131\ub2a5","1d76db","trait"],["blocked","blocked","\uc791\uc5c5 \ucc28\ub2e8","b60205","trait"],["triage","needs-triage","\ubd84\ub958 \ud544\uc694","ededed","trait"]];
+            const {owner,repo} = context.repo;
+            const all = await github.paginate(github.rest.issues.listLabelsForRepo,{owner,repo,per_page:100});
+            const managed = new Map();
+            const names = new Map(all.map(x=>[x.name.toLowerCase(),x]));
+            for (const x of all) {
+              const m=(x.description||'').match(/(?:^| )\[meta:([a-z0-9]+)\]$/);
+              if(m) { if(managed.has(m[1])) throw Error('Duplicate managed key'); managed.set(m[1],x); }
+            }
+            if (context.eventName==='workflow_dispatch') {
+              if(context.ref !== 'refs/heads/'+context.payload.repository.default_branch || context.actor.toLowerCase()!==owner.toLowerCase()) throw Error('Only owner on default branch may change language');
+              const lang=process.env.LANG_CHOICE;
+              if(!['ko','en'].includes(lang)) throw Error('Invalid language');
+              const changes=[];
+              for(const [k,en,ko] of rows) {
+                const old=managed.get(k), name=lang==='ko'?ko:en;
+                if(!old) throw Error('Initialize managed labels with metadata.py first');
+                const collision=names.get(name.toLowerCase());
+                if(collision && collision.id!==old.id) throw Error('Label name collision: '+name);
+                if(old.name!==name) changes.push({old,name});
+              }
+              for(const {old,name} of changes) {
+                const r=await github.rest.issues.updateLabel({owner,repo,name:old.name,new_name:name});
+                if(r.data.id!==old.id || r.data.name!==name) throw Error('Label identity mismatch');
+              }
+              core.info('Language: '+lang+'; renamed '+changes.length+' labels');
+              return;
+            }
+            const item=context.payload.issue||context.payload.pull_request;
+            if(!item) return;
+            if(context.eventName==='pull_request' && (item.head.repo?.full_name!==owner+'/'+repo || item.user.login==='dependabot[bot]')) return;
+            const number=item.number;
+            const live=(await github.rest.issues.get({owner,repo,issue_number:number})).data;
+            const current=new Set(live.labels.map(x=>typeof x==='string'?x:x.name));
+            const groupHas=g=>rows.some(([k,en,ko,c,group])=>group===g&&managed.has(k)&&current.has(managed.get(k).name));
+            const desired=new Set();
+            const title=(live.title||'').toLowerCase();
+            const match=title.match(/^\[(bug|feature|task|refactor|docs|test)\]\s*|^(feat|fix|docs|test|refactor|chore|build|ci|perf|style|revert)(?:\([^)]*\))?!?:/);
+            const typeMap={bug:'bug',feature:'feature',task:'chore',feat:'feature',fix:'bug',docs:'docs',test:'test',refactor:'refactor',chore:'chore',build:'chore',ci:'chore',perf:'enhancement',style:'refactor',revert:'chore'};
+            if(!groupHas('type')) { if(match) desired.add(typeMap[match[1]||match[2]]); else desired.add('triage'); }
+            if(!groupHas('priority')) {
+              const priority=(live.body||'').match(/^### (?:Priority \/ \uC6B0\uC120\uC21C\uC704|Priority)\r?\n(?:\r?\n)*P([0-3])(?:[ :\r\n]|$)/m);
+              if(priority) desired.add('p'+priority[1]);
+            }
+            if(/^perf(?:\(|:)/.test(title)) desired.add('performance');
+            if(/^[a-z]+(?:\([^)]*\))?!:/.test(title)) desired.add('breaking');
+            if(context.eventName==='pull_request') {
+              const files=await github.paginate(github.rest.pulls.listFiles,{owner,repo,pull_number:number,per_page:100});
+              for(const {filename:p} of files) {
+                if(/^\.github\/workflows\/|^\.github\/dependabot/.test(p)) desired.add('ci');
+                if(/^backend\/|\.java$|\.kt$/.test(p)) desired.add('backend');
+                if(/^frontend\/|\.tsx$|\.jsx$|\.vue$/.test(p)) desired.add('frontend');
+                if(/^infra\/|(^|\/)Dockerfile$|\.tf$|(^|\/)compose.*\.ya?ml$/.test(p)) desired.add('infra');
+                if(/\.sql$|(^|\/)migrations?\//.test(p)) desired.add('database');
+                if(/(^|\/)(package-lock\.json|Cargo\.lock|uv\.lock|gradle\.lockfile|requirements\.txt|pom\.xml)$/.test(p)) desired.add('dependencies');
+                if(/(^|\/)(security|auth)\//.test(p)) desired.add('security');
+              }
+            }
+            const add=[...desired].filter(k=>managed.has(k)).map(k=>managed.get(k).name).filter(n=>!current.has(n));
+            if(add.length) await github.rest.issues.addLabels({owner,repo,issue_number:number,labels:add});
+            if(context.eventName==='issues' && process.env.ASSIGN_OWNER==='true' && !live.assignees.length && live.user.login.toLowerCase()===owner.toLowerCase())
+              await github.rest.issues.addAssignees({owner,repo,issue_number:number,assignees:[owner]});
+            core.info('Added '+add.length+' labels; existing metadata preserved.');
