@@ -12,5 +12,4 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
     commit-message:
-      prefix: chore
-      include: scope
+      prefix: "chore(deps): 의존성"

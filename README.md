@@ -264,3 +264,8 @@ Cloudflare Pages는 npm 기반 프로젝트의 `dist`, `out`, `build` 중 하나
 The regression workflow always runs its classifier and final gate; the five-stack build matrix is skipped only for ordinary root documentation or allowlisted non-executable docs/*.md changes. Unknown diffs, code, configuration, agent instructions and workflow changes run the full build. Security, workflow-quality, dependency review and license checks remain enabled. Reusable CI callers can set skip-docs-only: true; deployment callers and documentation-driven products must leave it false. Require the always-running verify check and aggregate gate, not the conditional build job. The same rule applies to the regression matrix: a documentation-only run must still pass the Reusable CI regression gate. The classifier compares complete Git diffs (including deletions and renames); when a comparison cannot be proven, CI runs normally. Manual workflow dispatch always runs the full tests.
 
 When upgrading the security workflow pin, grant its calling job contents: read and pull-requests: read so Gitleaks can read private PR commits. No write permissions are needed.
+
+
+## Dependabot PR 한국어화
+
+`.github/workflows/dependabot-ko.yml`을 SHA로 고정하여 호출합니다. `pull_request_target`의 opened/reopened/synchronize, 수동 실행 및 일일 보정 작업에서 동일 저장소의 공식 Dependabot PR만 대상으로 합니다. PR 코드를 체크아웃하거나 실행하지 않으며, PR 메타데이터 수정 권한만 사용합니다. 원문과 릴리스 노트를 접힌 영역에 보존하고 이미 변환된 PR은 건너뜁니다. 커밋에는 한국어 접두사를 적용하되 Dependabot의 나머지 커밋 본문은 영문으로 남습니다. 보안 업데이트 표시는 명시된 보안 라벨 또는 제목에 근거하며, 버전 유형은 확인 가능한 버전에서만 표시합니다. 기존 CI 및 병합 조건은 변경하지 않습니다.

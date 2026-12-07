@@ -1,0 +1,108 @@
+name: Dependabot PR 한국어화
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  localize:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.user.type == 'Bot' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'dependabot/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: 한국어 제목 및 본문 적용
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json, os, re, sys, urllib.request
+          MARKER = "<!-- dependabot-ko:v1 -->"
+          DETAILS = "\n\n<details>\n<summary>Dependabot 원문 및 릴리스 노트</summary>\n\n"
+          END = "\n\n</details>"
+          
+          def eligible(pr, repo):
+              user = pr.get("user") or {}
+              head = pr.get("head") or {}
+              base = pr.get("base") or {}
+              return (user.get("login") == "dependabot[bot]" and user.get("type") == "Bot"
+                      and (head.get("repo") or {}).get("full_name") == repo
+                      and (base.get("repo") or {}).get("full_name") == repo
+                      and head.get("ref", "").startswith("dependabot/"))
+          
+          def translate(pr):
+              title = pr.get("title") or ""
+              body = pr.get("body") or ""
+              if body.startswith(MARKER):
+                  return None
+              # Treat title and release notes only as data, never shell commands.
+              match = re.search(r"\bbump ([A-Za-z0-9@._/+-]+) from ([A-Za-z0-9._+~-]+) to ([A-Za-z0-9._+~-]+)(?:\s|$)", title, re.I)
+              group = re.search(r"\bbump (?:the )?([A-Za-z0-9._/-]+) group(?:\s|$)", title, re.I)
+              labels = {str(label.get("name", "")).casefold() for label in pr.get("labels", [])}
+              security = bool(labels & {"security", "security update", "보안"}) or bool(re.search(r"\bsecurity (?:update|fix)\b", title, re.I))
+              if match:
+                  name, old, new = match.groups()
+                  description = f"{name} {old} → {new}"
+                  change = f"- 패키지: `{name}`\n- 이전 버전: `{old}`\n- 변경 버전: `{new}`"
+                  old_major = re.match(r"v?(\d+)\.", old)
+                  new_major = re.match(r"v?(\d+)\.", new)
+                  if old_major and new_major and old_major.group(1) != new_major.group(1):
+                      change += "\n- 변경 유형: 메이저 버전 업데이트"
+              elif group:
+                  name = group.group(1)
+                  description = f"{name} 그룹"
+                  change = f"- 의존성 그룹: `{name}`\n- 개별 패키지와 버전은 아래 원문을 확인하세요."
+              else:
+                  description = "자동 의존성"
+                  change = "- 패키지 및 버전 정보는 아래 원문을 확인하세요."
+              prefix = "보안 의존성" if security else "의존성"
+              new_title = f"chore(deps): {prefix} - {description} 업데이트"
+              if len(new_title) > 250:
+                  new_title = f"chore(deps): {prefix} 자동 업데이트"
+              # Preserve exact original body (including links, commands, and nested details).
+              new_body = (MARKER + "\n## 변경 내용\n\nDependabot이 의존성을 자동으로 업데이트합니다.\n\n"
+                          + change + ("\n- 보안 관련 업데이트 표시가 있습니다." if security else "")
+                          + "\n\n## 검토 사항\n\n- CI 검사 및 호환성 확인\n- 릴리스 노트와 보안 영향 검토\n- 기존 승인 및 병합 규칙 준수"
+                          + DETAILS + body + END)
+              if len(new_body.encode("utf-8")) > 65536:
+                  print("원문 보존을 위해 길이 제한을 초과한 PR은 변경하지 않습니다.")
+                  return None
+              return {"title": new_title, "body": new_body}
+          
+          def main():
+              repo = os.environ["GITHUB_REPOSITORY"]
+              token = os.environ["GH_TOKEN"]
+              api = os.environ["GITHUB_API_URL"].rstrip("/") + "/repos/" + repo
+              def request(path, payload=None):
+                  data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+                  req = urllib.request.Request(api + path, data=data, method="PATCH" if data is not None else "GET",
+                      headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                               "Content-Type": "application/json", "User-Agent": "dependabot-ko"})
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      return json.load(response)
+              event_name = os.environ["GITHUB_EVENT_NAME"]
+              if event_name == "pull_request_target":
+                  with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+                      event = json.load(f)
+                  candidates = [event["pull_request"]["number"]]
+              elif event_name in {"workflow_dispatch", "schedule"}:
+                  candidates = []
+                  for page in range(1, 101):
+                      prs = request(f"/pulls?state=open&per_page=100&page={page}")
+                      candidates.extend(pr["number"] for pr in prs if eligible(pr, repo))
+                      if len(prs) < 100:
+                          break
+                  else:
+                      raise RuntimeError("PR 목록 조회 범위 초과")
+              else:
+                  return
+              for number in candidates:
+                  pr = request(f"/pulls/{int(number)}")
+                  if pr.get("state") != "open" or not eligible(pr, repo):
+                      continue
+                  payload = translate(pr)
+                  if payload:
+                      request(f"/pulls/{int(number)}", payload)
+                      print(f"PR #{number}: 한국어화 완료")
+          
+          if __name__ == "__main__":
+              main()
