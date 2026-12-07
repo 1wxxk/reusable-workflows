@@ -4,5 +4,5 @@ dependencies { testImplementation 'junit:junit:4.13.2' }
 tasks.register('integrationTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
-    filter { includeTestsMatching 'example.AddTest' }
+    filter { includeTestsMatching 'example.gradle.AddTest' }
 }

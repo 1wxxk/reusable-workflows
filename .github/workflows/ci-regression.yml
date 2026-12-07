@@ -35,6 +35,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 fixtures/test_change_classifier.py
+      - run: python3 fixtures/test_java_fixture_namespaces.py
   gate:
     name: Reusable CI regression gate
     if: always()
